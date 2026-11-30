@@ -104,7 +104,7 @@ await run(async () => {
   await page.setViewportSize({ width: 1440, height: 900 });
 
   for (const colorScheme of ["light", "dark"]) {
-    check(typeof page.emulateMedia === "function", "Aside can force a colour scheme (page.emulateMedia)");
+    check(typeof page.emulateMedia === "function", "the browser can force a colour scheme (page.emulateMedia)");
     await page.emulateMedia({ colorScheme });
     await until(
       () => page.evaluate((dark) => matchMedia("(prefers-color-scheme: dark)").matches === dark, colorScheme === "dark"),

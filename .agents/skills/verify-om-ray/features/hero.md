@@ -12,7 +12,7 @@ A wide animated WebP of a water drop falling and splashing under OM RAY. Clickin
 
 Open github.com/om-ray, signed in or not. It is the first thing on the page.
 
-## Driving it with Aside
+## Driving it
 
 `profile.js`, `checkProfile`. Handles: `[data-verify-readme] > a` and its `img`. `img.currentSrc` names the variant shown.
 

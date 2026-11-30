@@ -11,9 +11,9 @@ Every image has a light file and a `-dark` file. A visitor in dark mode sees whi
 
 github.com: Settings, Appearance, theme. On the preview, the browser's colour scheme.
 
-## Driving it with Aside
+## Driving it
 
-`profile.js` forces each scheme with `page.emulateMedia({ colorScheme })`, reloads, and compares every `img.currentSrc` with that theme's file. It also decodes all eight files with `new Image()`.
+`profile.js` forces each scheme with `page.emulateMedia({ colorScheme })` (CDP `Emulation.setEmulatedMedia` in `browserbase.mjs`), reloads, and compares every `img.currentSrc` with that theme's file. It also decodes all eight files with `new Image()`.
 
 ## Proof
 

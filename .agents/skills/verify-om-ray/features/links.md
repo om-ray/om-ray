@@ -11,7 +11,7 @@ Three pill buttons under the hero: OMRAY.DEV, X and LINKEDIN.
 
 Right under the hero on github.com/om-ray.
 
-## Driving it with Aside
+## Driving it
 
 `profile.js`, `checkProfile`. Handles: `[data-verify-readme] p[align="center"] a` and each one's `img`.
 
