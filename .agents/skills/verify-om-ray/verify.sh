@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Render README.md with GitHub's renderer, serve it on om-mac's loopback, drive it in Aside. See SKILL.md.
+# Render README.md with GitHub's renderer, serve it through a quick tunnel, drive it in Browserbase. See SKILL.md.
 #   verify.sh render           write .verify/site/ (index.html from GitHub's /markdown API, plus tracked assets)
-#   verify.sh up               render, copy the site to om-mac, serve it on 127.0.0.1:$PORT there, run doctor
-#   verify.sh doctor           is the preview on om-mac this worktree's current render?
-#   verify.sh drive <flow.js>  run a flow in Aside on om-mac; shots and run.log land in .verify/shots/<flow>/
-#   verify.sh bash <slug>      hand one feature-map charter to Aside's own agent on the preview
-#   verify.sh down             stop the preview server by its recorded PID and delete the site copy on om-mac
+#   verify.sh up               render, serve the site on 127.0.0.1:$PORT, open a dev-tunnel to it, run doctor
+#   verify.sh doctor           does the tunnel serve this worktree's current render?
+#   verify.sh drive <flow.js>  run a flow in a Browserbase browser; shots and run.log land in .verify/shots/<flow>/
+#   verify.sh bash <slug>      hand one feature-map charter to Aside's own agent on om-mac, on the tunnel URL
+#   verify.sh down             stop the tunnel and the preview server by their recorded PIDs
 #   verify.sh run              up, drive every flow, down
 set -euo pipefail
 
@@ -15,13 +15,13 @@ WT="$(cd "$SKILL/../../.." && pwd -P)"
 OUT="$WT/.verify"
 SITE="$OUT/site"
 SHOTS="$OUT/shots"
+PREVIEW="$OUT/preview"
 PORT=4811
-ORIGIN="http://127.0.0.1:$PORT"
-MAC_DIR=".cache/verify-om-ray"
+BB="$HOME/.agents/skills/browserbase"
+BB_KEY=(doppler run -p contabo-two -c dev --only-secrets BROWSERBASE_API_KEY --)
 ASIDE='export PATH=$HOME/.local/bin:/opt/homebrew/bin:$PATH; aside'
 
 die() { echo "verify: $*" >&2; exit 1; }
-mac() { ssh -o ConnectTimeout=10 om-mac "$@"; }
 
 cmd_render() {
   rm -rf "$SITE"; mkdir -p "$SITE"
@@ -58,42 +58,52 @@ HTML
   echo "rendered $SITE ($(find "$SITE" -type f | wc -l) files)"
 }
 
-mac_pid() { mac "cat ~/$MAC_DIR/server.pid 2>/dev/null" || true; }
-mac_ours() {
+recorded() { cat "$PREVIEW/$1" 2>/dev/null || true; }
+server_ours() {
   local pid="$1"
-  [[ -n "$pid" ]] && mac "ps -o command= -p $pid 2>/dev/null" | grep -q "http.server $PORT --bind 127.0.0.1 --directory $MAC_DIR/site"
+  [[ -n "$pid" ]] && ps -o command= -p "$pid" 2>/dev/null | grep -q "http.server $PORT --bind 127.0.0.1 --directory $SITE$"
+}
+tunnel_ours() {
+  local pid="$1"
+  [[ -n "$pid" ]] && ps -o command= -p "$pid" 2>/dev/null | grep -q "cloudflared tunnel --no-autoupdate --url http://127.0.0.1:$PORT$"
 }
 
 cmd_up() {
+  local pid; pid="$(recorded server.pid)"
+  if server_ours "$pid"; then die "a preview is already running (pid $pid); run down first"; fi
+  if curl -s -o /dev/null -m 3 "http://127.0.0.1:$PORT/"; then die "port $PORT answers but is not this skill's server; nothing started"; fi
   cmd_render
-  local pid; pid="$(mac_pid)"
-  if mac_ours "$pid"; then die "a preview is already running on om-mac (pid $pid); run down first"; fi
-  if mac "curl -s -o /dev/null -m 3 $ORIGIN/" ; then die "port $PORT on om-mac answers but is not this skill's server; nothing started"; fi
-  mac "rm -rf ~/$MAC_DIR/site && mkdir -p ~/$MAC_DIR"
-  scp -q -r "$SITE" "om-mac:$MAC_DIR/site"
-  mac "cd ~ && nohup /opt/homebrew/bin/python3 -m http.server $PORT --bind 127.0.0.1 --directory $MAC_DIR/site > $MAC_DIR/server.log 2>&1 & echo \$! > ~/$MAC_DIR/server.pid"
-  for _ in $(seq 20); do mac "curl -s -o /dev/null -m 2 $ORIGIN/" && break; sleep 0.5; done
+  rm -rf "$PREVIEW"; mkdir -p "$PREVIEW"
+  nohup python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$SITE" > "$PREVIEW/server.log" 2>&1 < /dev/null &
+  echo $! > "$PREVIEW/server.pid"
+  for _ in $(seq 20); do curl -s -o /dev/null -m 2 "http://127.0.0.1:$PORT/" && break; sleep 0.5; done
+  local tunnel
+  tunnel="$("$BB/dev-tunnel" "$PORT")" || die "dev-tunnel failed; run down"
+  node -e 'const t = JSON.parse(process.argv[1]); console.log(t.url); console.error(t.pid)' "$tunnel" \
+    > "$PREVIEW/url" 2> "$PREVIEW/tunnel.pid"
   cmd_doctor
 }
 
 cmd_doctor() {
-  local pid code local_sha mac_sha
-  pid="$(mac_pid)"
-  mac_ours "$pid" || die "no preview server of this skill on om-mac (pid file: ${pid:-none}); run up"
-  code="$(mac "curl -s -o /dev/null -w '%{http_code}' -m 5 $ORIGIN/")"
-  [[ "$code" == 200 ]] || die "preview answered $code on om-mac"
-  mac "curl -s -m 5 $ORIGIN/ | grep -q data-verify-readme" || die "preview page has no data-verify-readme article"
+  local pid tpid url page local_sha served_sha
+  pid="$(recorded server.pid)"; tpid="$(recorded tunnel.pid)"; url="$(recorded url)"
+  server_ours "$pid" || die "no preview server of this skill (pid file: ${pid:-none}); run up"
+  tunnel_ours "$tpid" || die "no dev-tunnel of this skill (pid file: ${tpid:-none}); run down and up"
+  page="$(curl -s -m 10 -w '\n%{http_code}' "$url/")"
+  [[ "${page##*$'\n'}" == 200 ]] || die "tunnel answered ${page##*$'\n'}"
+  grep -q data-verify-readme <<<"$page" || die "tunnel page has no data-verify-readme article"
   local_sha="$(sha256sum "$WT/README.md" | cut -d' ' -f1)"
-  mac_sha="$(mac "cat ~/$MAC_DIR/site/.readme-sha")"
-  [[ "$local_sha" == "$mac_sha" ]] || die "preview is STALE: om-mac serves README $mac_sha, worktree has $local_sha; run down and up"
-  echo "doctor ok: pid $pid serves $ORIGIN on om-mac loopback, README ${local_sha:0:12} current"
+  served_sha="$(curl -s -m 10 "$url/.readme-sha")"
+  [[ "$local_sha" == "$served_sha" ]] || die "preview is STALE: it serves README $served_sha, worktree has $local_sha; run down and up"
+  echo "doctor ok: pid $pid serves 127.0.0.1:$PORT, tunnel pid $tpid serves it at $url, README ${local_sha:0:12} current"
 }
 
 cmd_drive() {
-  local flow="$1" name out shots_ok=0
+  local flow="$1" origin name out shots_ok=0
   [[ -f "$flow" ]] || flow="$SKILL/flows/$flow"
   [[ -f "$flow" ]] || die "no flow $1"
   cmd_doctor >/dev/null
+  origin="$(recorded url)"
   name="$(basename "$flow" .js)"
   out="$SHOTS/$name"; rm -rf "$out"; mkdir -p "$out"
   {
@@ -103,13 +113,8 @@ cmd_drive() {
     echo "readme: $(sha256sum "$WT/README.md" | cut -c1-12)"
   } > "$out/run.log"
   set +e
-  ORIGIN="$ORIGIN" NAME="$name" LIB="$SKILL/flows/lib.js" FLOW="$flow" README="$WT/README.md" node -e '
-      const fs = require("node:fs");
-      const e = process.env;
-      const V = { origin: e.ORIGIN, name: e.NAME };
-      const code = `const V = ${JSON.stringify(V)};\n${fs.readFileSync(e.LIB, "utf8")}\n${fs.readFileSync(e.FLOW, "utf8")}`;
-      console.log(`await (new (Object.getPrototypeOf(async function () {}).constructor)(${JSON.stringify(code)}))()`);' \
-    | timeout 150 ssh om-mac "$ASIDE repl" 2>&1 | node "$SKILL/shots.mjs" "$out"
+  timeout 150 "${BB_KEY[@]}" node "$SKILL/browserbase.mjs" "$origin" "$name" "$SKILL/flows/lib.js" "$flow" 2>&1 \
+    | node "$SKILL/shots.mjs" "$out"
   set -e
   compgen -G "$out/*.png" >/dev/null && shots_ok=1
   ! grep -q '^shot incomplete:' "$out/run.log" || shots_ok=0
@@ -123,22 +128,26 @@ cmd_drive() {
 }
 
 cmd_bash() {
-  local slug="$1" line charter out
+  local slug="$1" line charter url out
   line="$(grep -h "^$slug|" "$SKILL"/features/*.md | head -1)"
   [[ -n "$line" ]] || die "no charter $slug in features/"
   charter="$(cut -d'|' -f4- <<<"$line")"
   cmd_doctor >/dev/null
+  url="$(recorded url)"
   out="$OUT/bugbash/$slug"; mkdir -p "$out"
   echo "charter: $line" > "$out/run.log"
-  timeout 600 ssh om-mac "$ASIDE exec $(printf '%q' "$charter Work only in one new tab at $ORIGIN/ and close it when done. Do not open any other site. End with a list titled Findings, one line each, or 'Findings: none'.")" 2>&1 | tee -a "$out/run.log"
+  timeout 600 ssh -o ConnectTimeout=10 om-mac "$ASIDE exec $(printf '%q' "$charter Work only in one new tab at $url/ and close it when done. Do not open any other site. End with a list titled Findings, one line each, or 'Findings: none'.")" 2>&1 | tee -a "$out/run.log"
   echo "bug bash log: $out/run.log"
 }
 
 cmd_down() {
-  local pid; pid="$(mac_pid)"
-  if mac_ours "$pid"; then mac "kill $pid"; echo "stopped preview pid $pid"; else echo "no preview server of this skill running"; fi
-  mac "rm -rf ~/$MAC_DIR"
-  echo "removed ~/$MAC_DIR on om-mac; evidence kept in $SHOTS"
+  local pid tpid
+  tpid="$(recorded tunnel.pid)"
+  if tunnel_ours "$tpid"; then "$BB/dev-tunnel" stop "$tpid"; else echo "no dev-tunnel of this skill running"; fi
+  pid="$(recorded server.pid)"
+  if server_ours "$pid"; then kill "$pid"; echo "stopped preview pid $pid"; else echo "no preview server of this skill running"; fi
+  rm -rf "$PREVIEW"
+  echo "evidence kept in $SHOTS"
 }
 
 cmd_run() {

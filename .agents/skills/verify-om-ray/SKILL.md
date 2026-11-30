@@ -1,36 +1,36 @@
 ---
 name: verify-om-ray
-description: Prove a change to Om's GitHub profile README (om-ray) the way a visitor sees it. Renders README.md with GitHub's own /markdown API, serves it on om-mac's loopback, and drives it in Aside at 1440 and 390 in light and dark, checking the hero splash, the three link buttons and their theme variants, with screenshots. Use before calling any README, asset or link change done.
+description: Prove a change to Om's GitHub profile README (om-ray) the way a visitor sees it. Renders README.md with GitHub's own /markdown API, serves it through a Cloudflare quick tunnel, and drives it in a Browserbase cloud browser at 1440 and 390 in light and dark, checking the hero splash, the three link buttons and their theme variants, with screenshots. Use before calling any README, asset or link change done.
 ---
 
 # Verify om-ray
 
 ## Read first
 
-Everything goes through `verify.sh` in this folder. The features it proves are in [features/README.md](features/README.md), one file per feature with its proof and charters. This skill follows the shape of e2e's `create-verification-skill` (see the sibling e2e skill), but drives Aside instead of an e2e engine. Om allows no Playwright, Puppeteer or headless Chromium, so `e2e mcp`, `e2e run` and `e2e explore` are not used here.
+Everything goes through `verify.sh` in this folder. The features it proves are in [features/README.md](features/README.md), one file per feature with its proof and charters. This skill follows the shape of e2e's `create-verification-skill` (see the sibling e2e skill), but drives Browserbase over CDP instead of an e2e engine. Om allows no local Playwright, Puppeteer or headless Chromium, so `e2e mcp`, `e2e run` and `e2e explore` are not used here. It runs on contabo-one or contabo-two, which have `gh`, `doppler`, `cloudflared` and `~/.agents/skills/browserbase/`.
 
 ```sh
 V=.agents/skills/verify-om-ray/verify.sh
 $V run              # up, drive every flow in flows/, down; exit 0 only if every flow printed FLOW_OK and sent shots back
-$V up               # render, copy the site to om-mac, serve it on 127.0.0.1:4811 there, doctor
+$V up               # render, serve it on 127.0.0.1:4811, open a dev-tunnel to it, doctor
 $V drive profile.js # one flow; writes .verify/shots/profile/
-$V bash <slug>      # one charter from features/*.md, run by Aside's own agent
-$V down             # stop the preview by its recorded PID, delete the copy on om-mac
+$V bash <slug>      # one charter from features/*.md, run by Aside's own agent on om-mac
+$V down             # stop the tunnel and the preview by their recorded PIDs
 ```
 
 ## Launch
 
 `render` posts README.md to GitHub's `/markdown` API (`gh api`, gfm, context `om-ray/om-ray`) and wraps the HTML in `github-markdown-css` 5.8.1 at GitHub's 896px column, with GitHub's dark background under `prefers-color-scheme: dark`. It copies every tracked asset beside it, so relative `src` and `srcset` paths resolve as they do on github.com. It needs `gh` signed in.
 
-`up` copies `.verify/site/` to `~/.cache/verify-om-ray/site` on om-mac and starts `python3 -m http.server 4811 --bind 127.0.0.1` there, so Aside reaches it on the Mac's loopback and nothing is exposed. It refuses to start when 4811 already answers.
+`up` starts `python3 -m http.server 4811 --bind 127.0.0.1` on `.verify/site/` and opens a quick tunnel to it with `~/.agents/skills/browserbase/dev-tunnel`, because the cloud browser can't reach loopback. Om: "i think we should move testing away from loclahost anyways, cloudflare try tunnels are better". Anyone with the tunnel URL can read the preview, which is fine: it is the public README and its assets, with no secrets. The server PID, tunnel PID and URL go in `.verify/preview/`. It refuses to start when 4811 already answers.
 
 ## Doctor
 
-`$V doctor` is read-only. It checks that the PID in `~/.cache/verify-om-ray/server.pid` is this skill's server on 4811, that `/` answers 200 with the `data-verify-readme` article, and that the README hash on om-mac matches the worktree's. `STALE` means you edited README.md after `up`: run `down` and `up`. `drive` and `bash` run doctor first.
+`$V doctor` is read-only. It checks that the recorded PIDs are this skill's server on 4811 and its `cloudflared` quick tunnel, that the tunnel's `/` answers 200 with the `data-verify-readme` article, and that the README hash it serves matches the worktree's. `STALE` means you edited README.md after `up`: run `down` and `up`. `drive` and `bash` run doctor first.
 
 ## Drive
 
-`drive <flow>` sends `const V = { origin, name }` + `flows/lib.js` + the flow as one `aside repl` call over ssh, and pipes the output through `shots.mjs`. Aside 1.26 deletes the REPL's session folder when the call ends and locks `fs` to it, so `shot()` prints each PNG as numbered base64 chunks ending in `#` (`SHOT_PNG <name> i/n <data>#`). `shots.mjs` rejoins chunks the REPL split with its own `[ok | Nms]` text and writes `.verify/shots/<flow>/<name>`. `shots.test.mjs` pins that. `drive` fails unless the flow printed `FLOW_OK` and every shot it announced arrived whole.
+`drive <flow>` runs `browserbase.mjs` under `doppler run` (the Browserbase key from `contabo-two/dev`, never printed). It creates a Browserbase session, attaches to its page over CDP, runs `flows/lib.js` + the flow with `V = { origin, name }` on the tunnel URL, and releases the session when the flow ends. Its `page` has `evaluate`, `setViewportSize` and `emulateMedia` (CDP `Emulation.setDeviceMetricsOverride` and `Emulation.setEmulatedMedia`), `reload` and full-page `screenshot`. `shot()` prints each PNG as numbered base64 chunks ending in `#` (`SHOT_PNG <name> i/n <data>#`), and `shots.mjs` rejoins them into `.verify/shots/<flow>/<name>`. It also strips the `[ok | Nms]` status text `aside repl` puts inside long lines, for a flow run by hand in Aside. `shots.test.mjs` pins that. `drive` fails unless the flow printed `FLOW_OK` and every shot it announced arrived whole.
 
 `lib.js` opens one tab on the preview, gives the flow a 105s budget, and always closes its tab. It provides `check` (stops the flow), `softCheck` (logs `<kind> FAILED` and fails the flow at the end, so one bug never hides the next), `until`, and `shot(name)` (waits for every image, then sends a full-page PNG back over stdout).
 
@@ -46,14 +46,14 @@ The preview shows what GitHub's renderer outputs, not github.com's page chrome. 
 
 ## Bug bash
 
-Each feature file ends in `Charters`, one line each as `slug|target|persona|charter`, where the target is `aside-1440` or `aside-390`. `$V bash <slug>` hands that charter to Aside's own agent (`aside exec`) on the preview, tells it to stay in one tab and end with a Findings list, and logs it to `.verify/bugbash/<slug>/run.log`. A finding is a bug only once a flow check or a lint rule fails on it.
+Each feature file ends in `Charters`, one line each as `slug|target|persona|charter`, where the target is `aside-1440` or `aside-390`. Charters stay on Aside because they need an agent that explores on its own, which Browserbase's CLI and the flows don't have. `$V bash <slug>` hands that charter to Aside's own agent (`aside exec`) over `ssh om-mac` on the tunnel URL, tells it to stay in one tab and end with a Findings list, and logs it to `.verify/bugbash/<slug>/run.log`. A finding is a bug only once a flow check or a lint rule fails on it.
 
 ## Cleanup
 
-`$V down` kills only the PID it recorded, after checking that its command line is this skill's server, and deletes `~/.cache/verify-om-ray` on om-mac. It keeps `.verify/`. Never kill by name or port.
+`$V down` stops the tunnel with `dev-tunnel stop <pid>` and kills the server PID, each only after checking its command line is this skill's, then deletes `.verify/preview/`. `browserbase.mjs` releases its Browserbase session even when the flow fails. `down` keeps `.verify/shots/` and `.verify/bugbash/`. Never kill by name or port, and never `pkill cloudflared`.
 
 ## Rules
 
-- Browse and screenshot only in Aside, through `drive` or `bash`. Never Playwright, Puppeteer, headless Chromium, gstack browse or the T3 preview.
-- Keep the server on om-mac's loopback. Never expose it.
+- Browse and screenshot in Browserbase through `drive`. Aside is the fallback, for the `bash` charters and for anything Browserbase can't do. Never a local Playwright, Puppeteer, headless Chromium, gstack browse or the T3 preview.
+- Bind the server to loopback and expose it only through `dev-tunnel`. Serve only the rendered README and its assets.
 - Every issue a run finds gets a lint rule in `lint-rules/` or a check in a flow.
