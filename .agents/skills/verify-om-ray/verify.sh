@@ -22,8 +22,14 @@ BB_KEY=(doppler run -p contabo-two -c dev --only-secrets BROWSERBASE_API_KEY --)
 ASIDE='export PATH=$HOME/.local/bin:/opt/homebrew/bin:$PATH; aside'
 
 die() { echo "verify: $*" >&2; exit 1; }
+need() {
+  local tool
+  for tool in "$@"; do command -v "$tool" >/dev/null || die "$tool is not installed here; run on contabo-one or contabo-two"; done
+  [[ -x "$BB/dev-tunnel" ]] || die "$BB/dev-tunnel is missing; run on contabo-one or contabo-two"
+}
 
 cmd_render() {
+  need gh
   rm -rf "$SITE"; mkdir -p "$SITE"
   local body
   body="$(gh api /markdown -f mode=gfm -f context=om-ray/om-ray -F text=@"$WT/README.md")" \
@@ -69,6 +75,7 @@ tunnel_ours() {
 }
 
 cmd_up() {
+  need gh python3 node curl
   local pid; pid="$(recorded server.pid)"
   if server_ours "$pid"; then die "a preview is already running (pid $pid); run down first"; fi
   if curl -s -o /dev/null -m 3 "http://127.0.0.1:$PORT/"; then die "port $PORT answers but is not this skill's server; nothing started"; fi
@@ -102,6 +109,7 @@ cmd_drive() {
   local flow="$1" origin name out shots_ok=0
   [[ -f "$flow" ]] || flow="$SKILL/flows/$flow"
   [[ -f "$flow" ]] || die "no flow $1"
+  need doppler node
   cmd_doctor >/dev/null
   origin="$(recorded url)"
   name="$(basename "$flow" .js)"
